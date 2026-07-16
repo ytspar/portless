@@ -1,7 +1,11 @@
+import type { AppRecord } from "./apps.js";
+
 /** Route info used by the proxy server to map hostnames to ports. */
 export interface RouteInfo {
   hostname: string;
   port: number;
+  appId?: string;
+  runId?: string;
   /**
    * Public Tailscale Serve/Funnel URL for this route, when one is active
    * (e.g. "https://my-device.tail1234.ts.net"). Requests whose Host header
@@ -27,6 +31,17 @@ export interface ProxyServerOptions {
   strict?: boolean;
   /** Optional error logger; defaults to console.error. */
   onError?: (message: string) => void;
+  /** Current persisted app history for the local dashboard. */
+  getApps?: () => AppRecord[];
+  /** True when the unprivileged launcher is ready to accept actions. */
+  isLauncherOnline?: () => boolean;
+  /** Dispatches a validated dashboard action to the unprivileged launcher. */
+  onDashboardAction?: (
+    action: "run" | "delete" | "stop-delete",
+    appId: string
+  ) => Promise<{ ok: boolean; message: string }>;
+  /** Per-proxy CSRF token embedded only in the local dashboard. */
+  dashboardToken?: string;
   /** When provided, enables HTTP/2 over TLS (HTTPS). */
   tls?: {
     cert: Buffer;

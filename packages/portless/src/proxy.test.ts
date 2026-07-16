@@ -18,7 +18,13 @@ type AnyServer = http.Server | ProxyServer;
 
 function request(
   server: AnyServer,
-  options: { host?: string; path?: string; method?: string }
+  options: {
+    host?: string;
+    path?: string;
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+  }
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     const addr = server.address();
@@ -31,7 +37,7 @@ function request(
         port: addr.port,
         path: options.path || "/",
         method: options.method || "GET",
-        headers: { host: options.host || "" },
+        headers: { host: options.host || "", ...options.headers },
       },
       (res) => {
         let body = "";
@@ -40,7 +46,7 @@ function request(
       }
     );
     req.on("error", reject);
-    req.end();
+    req.end(options.body);
   });
 }
 
@@ -108,6 +114,81 @@ describe("createProxyServer", () => {
       expect(res.body).toContain("Active apps");
       expect(res.body).toContain("myapp.localhost");
       expect(res.body).toContain("api.localhost");
+    });
+
+    it("shows inactive app history and controls only on the bare dashboard host", async () => {
+      const app = {
+        id: "a".repeat(24),
+        name: "old-app",
+        hostnames: ["old-app.localhost"],
+        cwd: "/tmp/old-app",
+        command: ["pnpm", "dev"],
+        relaunchArgs: [],
+        runnable: true,
+        createdAt: new Date(0).toISOString(),
+        lastRunAt: new Date(0).toISOString(),
+      };
+      const server = trackServer(
+        createProxyServer({
+          getRoutes: () => [],
+          getApps: () => [app],
+          isLauncherOnline: () => true,
+          dashboardToken: "test-token",
+          proxyPort: TEST_PROXY_PORT,
+        })
+      );
+      await listen(server);
+
+      const dashboard = await request(server, { host: "localhost" });
+      expect(dashboard.body).toContain("Inactive apps");
+      expect(dashboard.body).toContain("old-app.localhost");
+      expect(dashboard.body).toContain('data-action="run"');
+      expect(dashboard.body).toContain('data-action="delete"');
+      expect(dashboard.headers["content-security-policy"]).toContain("nonce-test-token");
+
+      const missing = await request(server, { host: "missing.localhost" });
+      expect(missing.body).not.toContain('data-action="delete"');
+    });
+
+    it("rejects dashboard actions without same-origin CSRF proof", async () => {
+      let calls = 0;
+      const server = trackServer(
+        createProxyServer({
+          getRoutes: () => [],
+          proxyPort: TEST_PROXY_PORT,
+          dashboardToken: "test-token",
+          onDashboardAction: async () => {
+            calls++;
+            return { ok: true, message: "done" };
+          },
+        })
+      );
+      await listen(server);
+      const path = `/_portless/apps/${"a".repeat(24)}/delete`;
+
+      const rejected = await request(server, {
+        host: "localhost",
+        path,
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://evil.localhost" },
+        body: "{}",
+      });
+      expect(rejected.status).toBe(403);
+      expect(calls).toBe(0);
+
+      const accepted = await request(server, {
+        host: "localhost",
+        path,
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: "http://localhost",
+          "x-portless-csrf": "test-token",
+        },
+        body: "{}",
+      });
+      expect(accepted.status).toBe(200);
+      expect(calls).toBe(1);
     });
 
     it("includes correct port in 404 page links", async () => {
