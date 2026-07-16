@@ -896,6 +896,8 @@ export function spawnCommand(
   options?: {
     env?: NodeJS.ProcessEnv;
     onCleanup?: () => void;
+    onExit?: (exitCode: number) => void;
+    registerStop?: (stop: () => void) => void;
   }
 ): void {
   const env: Record<string, string | undefined> = {
@@ -949,6 +951,8 @@ export function spawnCommand(
   const onSigInt = () => handleSignal("SIGINT");
   const onSigTerm = () => handleSignal("SIGTERM");
 
+  options?.registerStop?.(() => handleSignal("SIGTERM"));
+
   process.on("SIGINT", onSigInt);
   process.on("SIGTERM", onSigTerm);
 
@@ -960,6 +964,7 @@ export function spawnCommand(
       console.error(`Is "${commandArgs[0]}" installed and in your PATH?`);
     }
     cleanup();
+    options?.onExit?.(1);
     process.exit(1);
   });
 
@@ -968,9 +973,13 @@ export function spawnCommand(
     exiting = true;
     cleanup();
     if (signal) {
-      process.exit(128 + (SIGNAL_CODES[signal] || 15));
+      const exitCode = 128 + (SIGNAL_CODES[signal] || 15);
+      options?.onExit?.(exitCode);
+      process.exit(exitCode);
     }
-    process.exit(code ?? 1);
+    const exitCode = code ?? 1;
+    options?.onExit?.(exitCode);
+    process.exit(exitCode);
   });
 }
 

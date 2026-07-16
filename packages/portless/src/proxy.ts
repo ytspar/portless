@@ -2,6 +2,7 @@ import * as http from "node:http";
 import * as http2 from "node:http2";
 import * as net from "node:net";
 import type { ProxyServerOptions } from "./types.js";
+import type { AppRecord } from "./apps.js";
 import { createLoopbackConnection, escapeHtml, formatUrl } from "./utils.js";
 import { ARROW_SVG, renderPage } from "./pages.js";
 
@@ -76,6 +77,51 @@ const PORTLESS_HOPS_HEADER = "x-portless-hops";
  */
 const MAX_PROXY_HOPS = 5;
 
+function isLoopback(address: string | undefined): boolean {
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+}
+
+function renderDashboardApps(
+  apps: AppRecord[],
+  routes: { hostname: string; port: number; appId?: string }[],
+  proxyPort: number,
+  tls: boolean,
+  launcherOnline: boolean,
+  csrfToken: string
+): string {
+  const activeAppIds = new Set(routes.map((route) => route.appId).filter(Boolean));
+  const managedActive = apps.filter((app) => activeAppIds.has(app.id));
+  const inactive = apps.filter((app) => !activeAppIds.has(app.id));
+  const unmanagedRoutes = routes.filter((route) => !route.appId);
+  const activeRows = [
+    ...managedActive.map((app) => {
+      const route = routes.find((candidate) => candidate.appId === app.id)!;
+      const group = app.launchGroup && app.launchGroup.length > 1 ? app.launchGroup.join(", ") : "";
+      return `<li class="app-row"><div class="app-main"><a class="app-name" href="${escapeHtml(formatUrl(route.hostname, proxyPort, tls))}">${escapeHtml(route.hostname)}</a><code class="app-command">${escapeHtml(app.command.join(" "))}</code>${group ? `<span class="app-path">Launch group: ${escapeHtml(group)}</span>` : ""}</div><div class="app-actions"><button class="button danger" data-action="stop-delete" data-app="${app.id}" data-group="${app.launchGroup?.length ?? 1}" ${launcherOnline ? "" : "disabled"}>Stop and delete</button></div></li>`;
+    }),
+    ...unmanagedRoutes.map(
+      (route) =>
+        `<li><a href="${escapeHtml(formatUrl(route.hostname, proxyPort, tls))}" class="card-link"><span class="name">${escapeHtml(route.hostname)}</span><span class="meta"><code class="port">127.0.0.1:${escapeHtml(String(route.port))}</code><span class="arrow">${ARROW_SVG}</span></span></a></li>`
+    ),
+  ];
+  const activeSection =
+    activeRows.length > 0
+      ? `<div class="section"><p class="label">Active apps</p><ul class="card">${activeRows.join("")}</ul></div>`
+      : '<p class="empty">No apps running.</p>';
+  const inactiveSection =
+    inactive.length > 0
+      ? `<div class="section"><p class="label">Inactive apps</p><ul class="card">${inactive
+          .sort((a, b) => b.lastRunAt.localeCompare(a.lastRunAt))
+          .map(
+            (app) =>
+              `<li class="app-row inactive"><div class="app-main"><span class="app-name">${escapeHtml(app.hostnames[0] ?? app.name)}</span><code class="app-command">${escapeHtml(app.command.join(" "))}</code><span class="app-path" title="${escapeHtml(app.cwd)}">${escapeHtml(app.cwd)}</span>${app.launchGroup && app.launchGroup.length > 1 ? `<span class="app-path">Runs group: ${escapeHtml(app.launchGroup.join(", "))}</span>` : ""}</div><div class="app-actions"><button class="button" data-action="run" data-app="${app.id}" data-group="${app.launchGroup?.length ?? 1}" ${launcherOnline && app.runnable ? "" : "disabled"} title="${app.runnable ? (launcherOnline ? "Run app" : "Launcher is offline") : "Relaunch from a terminal to confirm this command"}">Run</button><button class="button danger" data-action="delete" data-app="${app.id}" ${launcherOnline ? "" : "disabled"}>Delete</button></div></li>`
+          )
+          .join("")}</ul></div>`
+      : "";
+  const script = `<script nonce="${csrfToken}">document.addEventListener("click",async(event)=>{const button=event.target.closest("button[data-action]");if(!button)return;const action=button.dataset.action;const app=button.dataset.app;const group=Number(button.dataset.group||1);if(action==="run"&&group>1&&!confirm("This app belongs to a launch group of "+group+" apps. Run the whole group?"))return;if((action==="delete"||action==="stop-delete")&&!confirm(action==="delete"?"Delete this app from Portless history? Project files will not be changed.":group>1?"This will stop the launch group of "+group+" apps, then delete this app from history. Continue?":"Stop this app and delete it from Portless history?"))return;const notice=document.querySelector(".notice");button.disabled=true;notice.classList.remove("error");notice.textContent=action==="run"?"Starting app…":"Updating app…";try{const response=await fetch("/_portless/apps/"+app+"/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Portless-CSRF":"${csrfToken}"},body:"{}"});const result=await response.json();if(!result.ok)throw new Error(result.message);notice.textContent=result.message;setTimeout(()=>location.reload(),700)}catch(error){notice.classList.add("error");notice.textContent=error.message;button.disabled=false}});</script>`;
+  return `${activeSection}${inactiveSection}<p class="notice" role="status" aria-live="polite"></p>${script}`;
+}
+
 /** Authority (hostname, plus port when non-default) of a route's tailscaleUrl, or undefined if unset or invalid. */
 function tailscaleAuthority(tailscaleUrl: string | undefined): string | undefined {
   if (!tailscaleUrl) return undefined;
@@ -143,6 +189,10 @@ export type ProxyServer = http.Server | net.Server;
 export function createProxyServer(options: ProxyServerOptions): ProxyServer {
   const {
     getRoutes,
+    getApps = () => [],
+    isLauncherOnline = () => false,
+    onDashboardAction,
+    dashboardToken = "",
     proxyPort,
     tld = "localhost",
     tlds = [tld],
@@ -153,7 +203,7 @@ export function createProxyServer(options: ProxyServerOptions): ProxyServer {
   const tldSuffixes = [...new Set(tlds.length > 0 ? tlds : [tld])].map((value) => `.${value}`);
   const primaryTldSuffix = tldSuffixes[0] ?? ".localhost";
 
-  const handleRequest = (req: http.IncomingMessage, res: http.ServerResponse) => {
+  const handleRequest = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const reqTls = isEncrypted(req);
     res.setHeader(PORTLESS_HEADER, "1");
 
@@ -164,6 +214,53 @@ export function createProxyServer(options: ProxyServerOptions): ProxyServer {
     if (!host) {
       res.writeHead(400, { "Content-Type": "text/plain" });
       res.end("Missing Host header");
+      return;
+    }
+
+    const isDashboardHost = tlds.includes(host.toLowerCase());
+    if (req.url?.startsWith("/_portless/apps/")) {
+      const match = /^\/_portless\/apps\/([a-f0-9]{24})\/(run|delete|stop-delete)$/.exec(req.url);
+      let originMatches = false;
+      try {
+        originMatches =
+          new URL(String(req.headers.origin)).origin ===
+          `${reqTls ? "https" : "http"}://${rawHost.toLowerCase()}`;
+      } catch {
+        originMatches = false;
+      }
+      const contentType = String(req.headers["content-type"] ?? "").split(";", 1)[0];
+      if (
+        !match ||
+        !isDashboardHost ||
+        !isLoopback(req.socket.remoteAddress) ||
+        req.method !== "POST" ||
+        !originMatches ||
+        contentType !== "application/json" ||
+        req.headers["x-portless-csrf"] !== dashboardToken ||
+        !onDashboardAction
+      ) {
+        res.writeHead(403, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+        res.end('{"ok":false,"message":"Forbidden"}');
+        return;
+      }
+      let size = 0;
+      for await (const chunk of req) {
+        size += Buffer.byteLength(chunk);
+        if (size > 1024) {
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end('{"ok":false,"message":"Request too large"}');
+          return;
+        }
+      }
+      const result = await onDashboardAction(
+        match[2] as "run" | "delete" | "stop-delete",
+        match[1]!
+      );
+      res.writeHead(result.ok ? 200 : 409, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      });
+      res.end(JSON.stringify(result));
       return;
     }
 
@@ -197,11 +294,29 @@ export function createProxyServer(options: ProxyServerOptions): ProxyServer {
       const matchedSuffix = tldSuffixes.find((suffix) => host.endsWith(suffix));
       const strippedHost = matchedSuffix ? host.slice(0, -matchedSuffix.length) : host;
       const safeSuggestion = escapeHtml(strippedHost);
-      const routesList =
-        routes.length > 0
+      const routesList = isDashboardHost
+        ? renderDashboardApps(
+            getApps(),
+            routes,
+            proxyPort,
+            reqTls,
+            isLauncherOnline(),
+            dashboardToken
+          )
+        : routes.length > 0
           ? `<div class="section"><p class="label">Active apps</p><ul class="card">${routes.map((r) => `<li><a href="${escapeHtml(formatUrl(r.hostname, proxyPort, reqTls))}" class="card-link"><span class="name">${escapeHtml(r.hostname)}</span><span class="meta"><code class="port">127.0.0.1:${escapeHtml(String(r.port))}</code><span class="arrow">${ARROW_SVG}</span></span></a></li>`).join("")}</ul></div>`
           : '<p class="empty">No apps running.</p>';
-      res.writeHead(404, { "Content-Type": "text/html" });
+      const headers: http.OutgoingHttpHeaders = {
+        "Content-Type": "text/html",
+        "Cache-Control": "no-store",
+      };
+      if (isDashboardHost) {
+        headers["Content-Security-Policy"] =
+          `default-src 'none'; style-src 'unsafe-inline'; font-src data:; script-src 'nonce-${dashboardToken}'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`;
+        headers["X-Frame-Options"] = "DENY";
+        headers["X-Content-Type-Options"] = "nosniff";
+      }
+      res.writeHead(404, headers);
       res.end(
         renderPage(
           404,

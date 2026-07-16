@@ -50,6 +50,10 @@ portless myapp next dev
 
 The proxy auto-starts when you run an app. You can also start it explicitly with `portless proxy start`. Auto-start reuses the configuration (port, TLS, TLDs) from the most recent proxy run, so a restart or reboot does not silently revert to defaults. Explicit env vars always take priority.
 
+Open `https://localhost` for the machine-wide app dashboard. It lists active apps and records future inactive apps with their launch command and project path. Inactive apps can be run again or deleted from history; active apps can be stopped and deleted. Delete removes only Portless history and log data, never project files.
+
+The catalog does not persist environment variables. Inline environment assignments and secret-like command flags are redacted and cannot be relaunched from the dashboard. Browser actions are sent through an unprivileged per-user launcher, so the elevated HTTPS proxy never executes a browser-provided command. Existing projects do not need migration; launch them normally once with the updated Portless installation to add them to history.
+
 In non-interactive environments (no TTY, or `CI=1`), portless exits with a descriptive error instead of prompting. Task runners like turborepo should pre-start the proxy.
 
 ## Integration Patterns
@@ -169,7 +173,7 @@ Most frameworks (Next.js, Express, Nuxt, etc.) respect the `PORT` env var automa
 
 ### State directory
 
-Portless stores its state (routes, PID file, port file) in `~/.portless`. When the proxy runs under sudo, this remains the invoking user's home directory so unprivileged apps and the proxy share route registrations. Override with the `PORTLESS_STATE_DIR` environment variable.
+Portless stores its state (routes, app history, launcher metadata, PID file, and port file) in `~/.portless`. When the proxy runs under sudo, this remains the invoking user's home directory so unprivileged apps and the proxy share route registrations. Override with the `PORTLESS_STATE_DIR` environment variable.
 
 ### Environment variables
 
@@ -286,6 +290,7 @@ The chosen service configuration is written into launchd, systemd, or Task Sched
 | `portless get <name>`                             | Print URL for a service (for cross-service wiring)             |
 | `portless get <name> --no-worktree`               | Print URL without worktree prefix                              |
 | `portless list`                                   | Show active routes                                             |
+| `https://localhost`                               | Open active and inactive app dashboard                         |
 | `portless doctor`                                 | Check proxy, routes, DNS, CA trust, and LAN prerequisites      |
 | `portless trust`                                  | Add local CA to system trust store (for HTTPS)                 |
 | `portless clean`                                  | Remove state, CA trust entry, and /etc/hosts block             |

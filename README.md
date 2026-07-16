@@ -243,6 +243,16 @@ flowchart TD
 2. **Run apps**: `portless <name> <command>` assigns a free port and registers with the proxy
 3. **Access via URL**: `https://<name>.localhost` routes through the proxy to your app
 
+### App dashboard and history
+
+Open `https://localhost` to see every active app plus launch history for apps that have stopped. Inactive rows show the project path and command, with controls to run the app again or delete it from Portless history. Active rows can be stopped and deleted together.
+
+One Portless installation and state directory manages the whole machine. Projects do not need to be migrated or reconfigured. The first normal launch with this version records each app for future use. Older inactive apps cannot be reconstructed because previous releases did not store their commands or working directories.
+
+The dashboard stores command arguments and the canonical working directory, but never stores environment variables. Commands containing inline environment assignments or secret-like flags are redacted and must be relaunched from a terminal. Delete removes only Portless catalog and log data; it never deletes the project directory.
+
+Run and stop actions are forwarded to a launcher owned by the logged-in user. The privileged HTTPS proxy never executes a browser-provided command. Dashboard mutations are available only on the bare local TLD from a loopback, same-origin request.
+
 ## HTTP/2 + HTTPS
 
 HTTPS with HTTP/2 is enabled by default. Browsers limit HTTP/1.1 to 6 connections per host, which bottlenecks dev servers that serve many unbundled files (Vite, Nuxt, etc.). HTTP/2 multiplexes all requests over a single connection.
@@ -361,6 +371,7 @@ portless alias <name> <port>     # Register a static route (e.g. for Docker)
 portless alias <name> <port> --force  # Overwrite an existing route
 portless alias --remove <name>   # Remove a static route
 portless list                    # Show active routes
+open https://localhost           # Open active and inactive app dashboard
 portless doctor                  # Check proxy, routes, DNS, and CA trust
 portless trust                   # Add local CA to system trust store
 portless clean                   # Remove state, CA trust entry, and hosts block

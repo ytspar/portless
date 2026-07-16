@@ -3,6 +3,7 @@
 declare const __VERSION__: string;
 
 import colors from "./colors.js";
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
@@ -118,6 +119,9 @@ import {
 } from "./turbo.js";
 import type { ManifestEntry } from "./turbo.js";
 import { buildServiceUninstallSudoArgs, handleService, tryUninstallService } from "./service.js";
+import { AppStore, appIdFor, isSafeLaunchCommand, redactLaunchCommand } from "./apps.js";
+import { readLauncherDescriptor, sendLauncherAction, stopLauncher } from "./launcher-client.js";
+import { startRunControl } from "./run-control.js";
 
 const chalk = colors;
 
@@ -381,6 +385,41 @@ function getEntryScript(): string {
   return script;
 }
 
+function ensureLauncher(stateDir: string): void {
+  const current = readLauncherDescriptor(stateDir);
+  if (current && isPidAlive(current.pid)) return;
+
+  fs.mkdirSync(stateDir, { recursive: true });
+  const log = fs.openSync(path.join(stateDir, "launcher.log"), "a", 0o600);
+  const env: NodeJS.ProcessEnv = {};
+  const allowedEnvironmentKeys = [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "PATH",
+    "SHELL",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "SystemRoot",
+    "ComSpec",
+    "PATHEXT",
+    "WINDIR",
+  ];
+  for (const key of allowedEnvironmentKeys) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  env.PORTLESS_STATE_DIR = stateDir;
+  const child = spawn(process.execPath, [getEntryScript(), "launcher", "serve", stateDir], {
+    detached: true,
+    stdio: ["ignore", log, log],
+    env,
+  });
+  child.unref();
+  fs.closeSync(log);
+}
+
 /**
  * Check whether portless is installed as a project dependency by walking
  * up from cwd looking for node_modules/portless. Used to distinguish a
@@ -483,13 +522,14 @@ function addRoutes(
   hostnames: readonly string[],
   port: number,
   pid: number,
-  force = false
+  force = false,
+  identity?: { appId: string; runId: string }
 ): number[] {
   const registered: string[] = [];
   const killedPids: number[] = [];
   try {
     for (const hostname of hostnames) {
-      const killedPid = store.addRoute(hostname, port, pid, force);
+      const killedPid = store.addRoute(hostname, port, pid, force, identity);
       registered.push(hostname);
       if (killedPid !== undefined) {
         killedPids.push(killedPid);
@@ -533,6 +573,8 @@ function startProxyServer(
   customCert = false
 ): void {
   store.ensureDir();
+  const apps = new AppStore(store.dir);
+  const dashboardToken = randomBytes(32).toString("hex");
 
   const isTls = !!tlsOptions;
   const mdnsSupport = isMdnsSupported();
@@ -644,6 +686,13 @@ function startProxyServer(
 
   const server = createProxyServer({
     getRoutes: () => cachedRoutes,
+    getApps: () => apps.load(),
+    isLauncherOnline: () => {
+      const descriptor = readLauncherDescriptor(store.dir);
+      return !!descriptor && isPidAlive(descriptor.pid);
+    },
+    onDashboardAction: (action, appId) => sendLauncherAction(store.dir, action, appId),
+    dashboardToken,
     proxyPort,
     tld,
     tlds,
@@ -1112,6 +1161,7 @@ async function runApp(
   lanIp?: string | null
 ) {
   let store = initialStore;
+  const originalCommandArgs = [...commandArgs];
   console.log(chalk.blue.bold(`\nportless\n`));
 
   // Check tailscale readiness early, before auto-starting the proxy.
@@ -1200,6 +1250,10 @@ async function runApp(
   // Compute hostnames after auto-start so TLDs reflect the running proxy.
   const hostnames = buildHostnames(name, tlds);
   const hostname = hostnames[0]!;
+  const canonicalCwd = fs.realpathSync(process.cwd());
+  const appId = appIdFor(canonicalCwd, hostname);
+  let stopFromDashboard = () => {};
+  const runControl = await startRunControl(stateDir, [appId], () => stopFromDashboard());
 
   if (
     desired.explicit.tlds &&
@@ -1236,8 +1290,12 @@ async function runApp(
   // Register route (--force kills the existing owner if any)
   let killedPids: number[] = [];
   try {
-    killedPids = addRoutes(store, hostnames, port, process.pid, force);
+    killedPids = addRoutes(store, hostnames, port, process.pid, force, {
+      appId,
+      runId: runControl.runId,
+    });
   } catch (err) {
+    runControl.close();
     if (err instanceof RouteConflictError) {
       console.error(colors.red(`Error: ${err.message}`));
       process.exit(1);
@@ -1439,6 +1497,25 @@ async function runApp(
     )
   );
 
+  const appStore = new AppStore(stateDir);
+  const relaunchArgs = [
+    "--name",
+    name,
+    ...(desiredPort ? ["--app-port", String(desiredPort)] : []),
+    "--",
+    ...originalCommandArgs,
+  ];
+  const runnable = isSafeLaunchCommand(originalCommandArgs);
+  const app = appStore.upsert({
+    name,
+    hostnames,
+    cwd: canonicalCwd,
+    command: redactLaunchCommand(originalCommandArgs),
+    relaunchArgs: runnable ? relaunchArgs : [],
+    runnable,
+  });
+  ensureLauncher(stateDir);
+
   spawnCommand(commandArgs, {
     env: {
       ...process.env,
@@ -1455,6 +1532,7 @@ async function runApp(
       ...caEnv,
     },
     onCleanup: () => {
+      runControl.close();
       stoppingNgrok = true;
       stopNgrokProcess(ngrokProcess?.child);
       try {
@@ -1470,6 +1548,10 @@ async function runApp(
       } catch {
         // Lock acquisition may fail during cleanup; non-fatal
       }
+    },
+    onExit: (exitCode) => appStore.updateExit(app.id, exitCode),
+    registerStop: (stop) => {
+      stopFromDashboard = stop;
     },
   });
 }
@@ -1716,6 +1798,7 @@ ${colors.bold("Usage:")}
   ${colors.cyan("portless alias <name> <port>")}     Register a static route (e.g. for Docker)
   ${colors.cyan("portless alias --remove <name>")}   Remove a static route
   ${colors.cyan("portless list")}                    Show active routes
+  ${colors.cyan("https://localhost")}                Open active and inactive app dashboard
   ${colors.cyan("portless doctor")}                  Check local portless health
   ${colors.cyan("portless trust")}                   Add local CA to system trust store
   ${colors.cyan("portless clean")}                   Remove portless state, trust entry, and hosts block
@@ -2002,6 +2085,7 @@ ${colors.bold("Options:")}
   }
 
   const stateDirs = collectStateDirsForCleanup();
+  await Promise.all(stateDirs.map((stateDir) => stopLauncher(stateDir)));
   const failedCAStateDirs = new Set<string>();
   const caRemovalResults = attemptCATrustRemovalForCleanup(stateDirs, untrustCA);
   for (const [stateDir, untrustResult] of caRemovalResults) {
@@ -3483,7 +3567,8 @@ async function spawnProxiedApp(
   proxyPort: number,
   tls: boolean,
   tlds: string[],
-  exitCodes: Map<string, number | null>
+  exitCodes: Map<string, number | null>,
+  identity?: { appId: string; runId: string }
 ): Promise<{
   child: ReturnType<typeof spawn>;
   displayUrl: string;
@@ -3513,7 +3598,7 @@ async function spawnProxiedApp(
     const url = urls[0]!;
     displayUrl = url;
 
-    addRoutes(store, hostnames, appPort, process.pid);
+    addRoutes(store, hostnames, appPort, process.pid, false, identity);
 
     env = {
       ...pkgEnv,
@@ -3732,7 +3817,7 @@ async function handleDefaultMulti(
   if (useTurbo) {
     await runWithTurbo(wsRoot, dir, port, tls, tlds, scriptName, proxiedApps, taskApps, extraArgs);
   } else {
-    await runWithDirectSpawn(dir, port, tls, tlds, proxiedApps, taskApps);
+    await runWithDirectSpawn(wsRoot, dir, port, tls, tlds, scriptName, proxiedApps, taskApps);
   }
 }
 
@@ -3755,6 +3840,39 @@ async function runWithTurbo(
   const routes: { hostnames: string[] }[] = [];
   const appUrls: { label: string; url: string }[] = [];
 
+  const canonicalCwd = fs.realpathSync(wsRoot);
+  const appStore = new AppStore(stateDir);
+  const historyApps = proxiedApps
+    .filter((app) => app.commandArgs[0] !== "portless")
+    .map((app) => {
+      const hostname = buildHostnames(app.name, tlds)[0]!;
+      return { app, appId: appIdFor(canonicalCwd, hostname) };
+    });
+  let stopFromDashboard = () => {};
+  const runControl = await startRunControl(
+    stateDir,
+    historyApps.map(({ appId }) => appId),
+    () => stopFromDashboard()
+  );
+  const groupRelaunchArgs = [
+    ...(scriptName === "dev" ? [] : ["--script", scriptName]),
+    ...(extraArgs.length > 0 ? ["--", ...extraArgs] : []),
+  ];
+  const launchGroup = historyApps.map(({ app }) => buildHostnames(app.name, tlds)[0]!);
+  for (const { app } of historyApps) {
+    const hostnames = buildHostnames(app.name, tlds);
+    appStore.upsert({
+      name: app.name,
+      hostnames,
+      cwd: canonicalCwd,
+      command: ["portless", ...groupRelaunchArgs],
+      relaunchArgs: groupRelaunchArgs,
+      runnable: true,
+      launchGroup,
+    });
+  }
+  ensureLauncher(stateDir);
+
   for (const app of proxiedApps) {
     const usesPortless = app.commandArgs[0] === "portless";
     if (usesPortless) {
@@ -3768,7 +3886,11 @@ async function runWithTurbo(
     const url = urls[0]!;
     appUrls.push({ label: app.label, url });
 
-    addRoutes(store, hostnames, appPort, process.pid);
+    const appId = appIdFor(canonicalCwd, hostnames[0]!);
+    addRoutes(store, hostnames, appPort, process.pid, false, {
+      appId,
+      runId: runControl.runId,
+    });
     routes.push({ hostnames });
 
     const entry: ManifestEntry = {
@@ -3824,6 +3946,7 @@ async function runWithTurbo(
   const cleanup = () => {
     if (cleanedUp) return;
     cleanedUp = true;
+    runControl.close();
 
     killTree(turboChild, "SIGTERM");
     setTimeout(() => {
@@ -3840,6 +3963,7 @@ async function runWithTurbo(
 
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
+  stopFromDashboard = cleanup;
 
   const exitCode = await new Promise<number | null>((resolve) => {
     turboChild.on("exit", (code) => resolve(code));
@@ -3853,10 +3977,12 @@ async function runWithTurbo(
 }
 
 async function runWithDirectSpawn(
+  wsRoot: string,
   stateDir: string,
   proxyPort: number,
   tls: boolean,
   tlds: string[],
+  scriptName: string,
   proxiedApps: MultiAppEntry[],
   taskApps: MultiAppEntry[]
 ): Promise<void> {
@@ -3864,6 +3990,33 @@ async function runWithDirectSpawn(
   const exitCodes = new Map<string, number | null>();
   const appUrls: { label: string; url: string }[] = [];
   const routeEntries: { store: RouteStore; hostnames: string[] }[] = [];
+  const canonicalCwd = fs.realpathSync(wsRoot);
+  const appStore = new AppStore(stateDir);
+  const historyApps = proxiedApps
+    .filter((app) => app.commandArgs[0] !== "portless")
+    .map((app) => {
+      const hostname = buildHostnames(app.name, tlds)[0]!;
+      return { app, appId: appIdFor(canonicalCwd, hostname) };
+    });
+  let stopFromDashboard = () => {};
+  const runControl = await startRunControl(
+    stateDir,
+    historyApps.map(({ appId }) => appId),
+    () => stopFromDashboard()
+  );
+  const launchGroup = historyApps.map(({ app }) => buildHostnames(app.name, tlds)[0]!);
+  for (const { app } of historyApps) {
+    appStore.upsert({
+      name: app.name,
+      hostnames: buildHostnames(app.name, tlds),
+      cwd: canonicalCwd,
+      command: ["portless", ...(scriptName === "dev" ? [] : ["--script", scriptName])],
+      relaunchArgs: scriptName === "dev" ? [] : ["--script", scriptName],
+      runnable: true,
+      launchGroup,
+    });
+  }
+  ensureLauncher(stateDir);
 
   // Sequential: each spawnProxiedApp calls findFreePort() which binds/releases
   // a port, so parallel spawning could cause port collisions.
@@ -3874,7 +4027,13 @@ async function runWithDirectSpawn(
       proxyPort,
       tls,
       tlds,
-      exitCodes
+      exitCodes,
+      historyApps.find(({ app: candidate }) => candidate === app)
+        ? {
+            appId: historyApps.find(({ app: candidate }) => candidate === app)!.appId,
+            runId: runControl.runId,
+          }
+        : undefined
     );
     children.push(child);
     if (route) routeEntries.push(route);
@@ -3903,6 +4062,7 @@ async function runWithDirectSpawn(
   const cleanup = () => {
     if (cleanedUp) return;
     cleanedUp = true;
+    runControl.close();
 
     for (const child of children) {
       killTree(child, "SIGTERM");
@@ -3922,6 +4082,7 @@ async function runWithDirectSpawn(
 
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
+  stopFromDashboard = cleanup;
 
   await Promise.all(
     children.map(
@@ -3931,6 +4092,7 @@ async function runWithDirectSpawn(
         })
     )
   );
+  cleanup();
 
   const failed = [...exitCodes.entries()].filter(([, code]) => code !== 0 && code !== null);
   if (failed.length > 0) {
@@ -4226,6 +4388,11 @@ async function main() {
   // When `run` is used, skip these so args like "list" or "--help" are treated
   // as child-command tokens, not portless subcommands.
   if (!isRunCommand) {
+    if (args[0] === "launcher" && args[1] === "serve" && args[2]) {
+      const { startLauncherServer } = await import("./launcher.js");
+      await startLauncherServer(args[2], getEntryScript());
+      return;
+    }
     if (args[0] === "--help" || args[0] === "-h") {
       printHelp();
       return;

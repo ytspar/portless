@@ -6,6 +6,10 @@ import { LEGACY_SYSTEM_STATE_DIR, USER_STATE_DIR } from "./cli-utils.js";
 const PORTLESS_STATE_FILES = [
   "routes.json",
   "routes.lock",
+  "apps.json",
+  "apps.lock",
+  "launcher.json",
+  "launcher.log",
   "proxy.pid",
   "proxy.port",
   "proxy.log",
@@ -26,6 +30,7 @@ const PORTLESS_STATE_FILES = [
 ] as const;
 
 const HOST_CERTS_DIR = "host-certs";
+const PORTLESS_STATE_DIRS = [HOST_CERTS_DIR, "logs", "runs"] as const;
 const CA_IDENTITY_FILES = new Set(["ca-key.pem", "ca.pem", "ca.trust-refresh-pending"]);
 
 export type RemovePortlessStateFilesOptions = {
@@ -84,9 +89,11 @@ export function removePortlessStateFiles(
       // ENOENT or permission; non-fatal
     }
   }
-  try {
-    fs.rmSync(path.join(dir, HOST_CERTS_DIR), { recursive: true, force: true });
-  } catch {
-    // non-fatal
+  for (const stateDir of PORTLESS_STATE_DIRS) {
+    try {
+      fs.rmSync(path.join(dir, stateDir), { recursive: true, force: true });
+    } catch {
+      // non-fatal
+    }
   }
 }
