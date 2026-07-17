@@ -249,6 +249,15 @@ Open `https://localhost` to see every active app plus launch history for apps th
 
 One Portless installation and state directory manages the whole machine. Projects do not need to be migrated or reconfigured. The first normal launch with this version records each app for future use. Older inactive apps cannot be reconstructed because previous releases did not store their commands or working directories.
 
+To seed history from existing repositories without starting their servers, preview discovery and then apply it:
+
+```bash
+portless apps discover ~/git
+portless apps discover ~/git --apply
+```
+
+Discovery scans `package.json` scripts for direct Portless invocations. It skips dependencies, build output, symlinked directories, linked Git worktrees, and the Portless source repository. Safe commands become runnable inactive rows. Apps launched behind secret managers or other command wrappers are still listed, but Run remains unavailable until a normal terminal launch confirms a safe command.
+
 The dashboard stores command arguments and the canonical working directory, but never stores environment variables. Commands containing inline environment assignments or secret-like flags are redacted and must be relaunched from a terminal. Delete removes only Portless catalog and log data; it never deletes the project directory.
 
 Run and stop actions are forwarded to a launcher owned by the logged-in user. The privileged HTTPS proxy never executes a browser-provided command. Dashboard mutations are available only on the bare local TLD from a loopback, same-origin request.
@@ -371,6 +380,8 @@ portless alias <name> <port>     # Register a static route (e.g. for Docker)
 portless alias <name> <port> --force  # Overwrite an existing route
 portless alias --remove <name>   # Remove a static route
 portless list                    # Show active routes
+portless apps discover ~/git     # Preview existing Portless apps
+portless apps discover ~/git --apply  # Add them to dashboard history
 open https://localhost           # Open active and inactive app dashboard
 portless doctor                  # Check proxy, routes, DNS, and CA trust
 portless trust                   # Add local CA to system trust store

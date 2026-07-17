@@ -120,6 +120,7 @@ import {
 import type { ManifestEntry } from "./turbo.js";
 import { buildServiceUninstallSudoArgs, handleService, tryUninstallService } from "./service.js";
 import { AppStore, appIdFor, isSafeLaunchCommand, redactLaunchCommand } from "./apps.js";
+import { discoverPortlessApps } from "./discovery.js";
 import { readLauncherDescriptor, sendLauncherAction, stopLauncher } from "./launcher-client.js";
 import { startRunControl } from "./run-control.js";
 
@@ -1798,6 +1799,7 @@ ${colors.bold("Usage:")}
   ${colors.cyan("portless alias <name> <port>")}     Register a static route (e.g. for Docker)
   ${colors.cyan("portless alias --remove <name>")}   Remove a static route
   ${colors.cyan("portless list")}                    Show active routes
+  ${colors.cyan("portless apps discover")}           Find and remember existing Portless apps
   ${colors.cyan("https://localhost")}                Open active and inactive app dashboard
   ${colors.cyan("portless doctor")}                  Check local portless health
   ${colors.cyan("portless trust")}                   Add local CA to system trust store
@@ -2217,6 +2219,113 @@ async function handleList(): Promise<void> {
     onWarning: (msg) => console.warn(colors.yellow(msg)),
   });
   listRoutes(store, port, tls);
+}
+
+async function handleApps(args: string[]): Promise<void> {
+  const action = args[1];
+  if (!action || action === "--help" || action === "-h") {
+    console.log(`
+${colors.bold("portless apps")} - Manage remembered apps.
+
+${colors.bold("Usage:")}
+  ${colors.cyan("portless apps discover [root] [--apply]")}
+
+${colors.bold("Commands:")}
+  discover             Scan package scripts for Portless apps without running them
+
+Run discovery without ${colors.cyan("--apply")} to preview the inferred apps. The scanner skips
+dependencies, build output, symlinked directories, linked Git worktrees, and the
+Portless source repository. Commands that depend on an outer wrapper are imported
+as non-runnable so credentials and environment state are never persisted.
+`);
+    return;
+  }
+  if (action !== "discover") {
+    console.error(colors.red(`Error: Unknown apps command "${action}".`));
+    console.error(colors.cyan("  portless apps discover [root] [--apply]"));
+    process.exit(1);
+  }
+
+  let apply = false;
+  let root: string | undefined;
+  for (const token of args.slice(2)) {
+    if (token === "--apply") {
+      apply = true;
+    } else if (token === "--dry-run") {
+      apply = false;
+    } else if (token === "--help" || token === "-h") {
+      console.log(`
+${colors.bold("portless apps discover")} - Find existing Portless apps.
+
+${colors.bold("Usage:")}
+  ${colors.cyan("portless apps discover [root] [--apply]")}
+
+${colors.bold("Options:")}
+  --apply              Add or refresh discovered apps in the shared catalog
+  --dry-run            Preview only, which is the default
+  --help, -h           Show this help
+`);
+      return;
+    } else if (token.startsWith("-")) {
+      console.error(colors.red(`Error: Unknown flag "${token}".`));
+      console.error(colors.blue("Known flags: --apply, --dry-run, --help"));
+      process.exit(1);
+    } else if (root) {
+      console.error(colors.red("Error: Only one discovery root can be provided."));
+      process.exit(1);
+    } else {
+      root = token;
+    }
+  }
+
+  const scanRoot = path.resolve(root ?? process.cwd());
+  if (!fs.existsSync(scanRoot) || !fs.statSync(scanRoot).isDirectory()) {
+    console.error(colors.red(`Error: Discovery root is not a directory: ${scanRoot}`));
+    process.exit(1);
+  }
+  const { dir, tlds } = await discoverState();
+  const result = discoverPortlessApps(scanRoot, tlds);
+  console.log(chalk.blue.bold("\nportless app discovery\n"));
+  console.log(colors.gray(`Scanned ${result.packageCount} package manifests under ${scanRoot}`));
+  console.log("");
+
+  for (const entry of result.apps) {
+    const hostname = entry.app.hostnames[0] ?? entry.app.name;
+    console.log(colors.cyan(hostname));
+    console.log(colors.gray(`  directory  ${entry.app.cwd}`));
+    console.log(colors.gray(`  source     ${entry.scriptName} in ${entry.packageJson}`));
+    console.log(colors.gray(`  command    ${entry.app.command.join(" ")}`));
+    if (entry.app.runnable) {
+      console.log(colors.green("  run        available"));
+    } else {
+      console.log(colors.yellow(`  run        unavailable: ${entry.runnableReason}`));
+    }
+    for (const note of entry.notes) console.log(colors.yellow(`  note       ${note}`));
+    console.log("");
+  }
+
+  for (const warning of result.warnings) console.warn(colors.yellow(`Warning: ${warning}`));
+  if (!apply) {
+    console.log(
+      colors.gray(
+        `Found ${result.apps.length} app${result.apps.length === 1 ? "" : "s"}. Run again with --apply to add them to the dashboard.`
+      )
+    );
+    return;
+  }
+
+  const appStore = new AppStore(dir);
+  const counts = { created: 0, updated: 0, unchanged: 0 };
+  for (const entry of result.apps) {
+    const imported = appStore.importDiscovered(entry.app);
+    counts[imported.status]++;
+  }
+  if (result.apps.some((entry) => entry.app.runnable)) ensureLauncher(dir);
+  console.log(
+    colors.green(
+      `Imported ${result.apps.length} app${result.apps.length === 1 ? "" : "s"}: ${counts.created} created, ${counts.updated} updated, ${counts.unchanged} unchanged.`
+    )
+  );
 }
 
 async function handleGet(args: string[]): Promise<void> {
@@ -4364,6 +4473,7 @@ async function main() {
       args.length === 0 ||
       (args.length >= 2 &&
         args[0] !== "proxy" &&
+        args[0] !== "apps" &&
         args[0] !== "clean" &&
         args[0] !== "doctor" &&
         args[0] !== "service"))
@@ -4384,7 +4494,7 @@ async function main() {
     return;
   }
 
-  // Global dispatch: help, version, trust, clean, prune, list, doctor, alias, hosts, proxy, service
+  // Global dispatch for commands that do not launch an app.
   // When `run` is used, skip these so args like "list" or "--help" are treated
   // as child-command tokens, not portless subcommands.
   if (!isRunCommand) {
@@ -4422,6 +4532,10 @@ async function main() {
     }
     if (args[0] === "list") {
       await handleList();
+      return;
+    }
+    if (args[0] === "apps") {
+      await handleApps(args);
       return;
     }
     if (args[0] === "doctor") {

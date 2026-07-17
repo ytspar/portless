@@ -62,4 +62,40 @@ describe("AppStore", () => {
     fs.writeFileSync(store.filePath, "not json");
     expect(store.load()).toEqual([]);
   });
+
+  it("imports discovered apps without duplicating them", () => {
+    const input = {
+      name: "web",
+      hostnames: ["web.localhost"],
+      cwd: dir,
+      command: ["pnpm", "dev"],
+      relaunchArgs: ["run", "pnpm", "dev"],
+      runnable: true,
+    };
+    expect(store.importDiscovered(input).status).toBe("created");
+    expect(store.importDiscovered(input).status).toBe("unchanged");
+    expect(store.load()).toHaveLength(1);
+  });
+
+  it("preserves a confirmed runnable command over an unsafe discovery", () => {
+    const existing = store.upsert({
+      name: "web",
+      hostnames: ["web.localhost"],
+      cwd: dir,
+      command: ["pnpm", "dev"],
+      relaunchArgs: ["--name", "web", "--", "pnpm", "dev"],
+      runnable: true,
+    });
+    const imported = store.importDiscovered({
+      name: "web",
+      hostnames: ["web.localhost"],
+      cwd: dir,
+      command: ["pnpm", "secret-wrapper"],
+      relaunchArgs: [],
+      runnable: false,
+    });
+    expect(imported.status).toBe("unchanged");
+    expect(imported.record.relaunchArgs).toEqual(existing.relaunchArgs);
+    expect(imported.record.runnable).toBe(true);
+  });
 });
