@@ -1452,6 +1452,32 @@ describe("CLI", () => {
     });
   });
 
+  describe("inspect subcommand", () => {
+    it("prints inactive route provenance as JSON", () => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "portless-cli-inspect-test-"));
+      try {
+        const { status, stdout } = run(["inspect", "--no-worktree", "backend"], {
+          env: { PORTLESS_STATE_DIR: stateDir },
+        });
+        expect(status).toBe(0);
+        expect(JSON.parse(stdout)).toMatchObject({
+          service: "backend",
+          hostname: "backend.localhost",
+          active: false,
+          route: null,
+        });
+      } finally {
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("rejects unknown flags", () => {
+      const { status, stderr } = run(["inspect", "--shell", "backend"]);
+      expect(status).toBe(1);
+      expect(stderr).toContain("Unknown flag");
+    });
+  });
+
   describe("--name flag", () => {
     it("treats reserved word as app name with PORTLESS=0", () => {
       const { status, stdout } = run(["--name", "run", "echo", "ok"], {

@@ -30,6 +30,8 @@ portless --provenance
 # github.com/ytspar/portless@0.15.3
 ```
 
+`portless inspect <name>` prints JSON containing the worktree-resolved hostname, whether its route is active, and the registered app cwd. Local automation can use that provenance without attributing the shared proxy process on port 443 to an individual app.
+
 ## Run your app
 
 ```bash
@@ -466,7 +468,7 @@ PORTLESS_NGROK_URL               ngrok URL of the app (when --ngrok is active)
 NODE_EXTRA_CA_CERTS              Path to the portless CA (when HTTPS is active)
 ```
 
-> **Reserved names:** `run`, `get`, `alias`, `hosts`, `list`, `doctor`, `trust`, `clean`, `prune`, `proxy`, and `service` are subcommands and cannot be used as app names directly. Use `portless run <cmd>` to infer the name from your project, or `portless --name <name> <cmd>` to force any name including reserved ones.
+> **Reserved names:** `run`, `get`, `inspect`, `alias`, `hosts`, `list`, `doctor`, `trust`, `clean`, `prune`, `proxy`, and `service` are subcommands and cannot be used as app names directly. Use `portless run <cmd>` to infer the name from your project, or `portless --name <name> <cmd>` to force any name including reserved ones.
 
 ## Uninstall / reset
 
