@@ -252,9 +252,13 @@ function parseInvocation(
     command = commandAfterFlags(args, 1);
   }
 
+  const relaunchArgsAreSafe = isSafeLaunchCommand(args);
   if (command.length === 0) reason ??= "no server command could be inferred";
   if (command.length > 0 && !isSafeLaunchCommand(command)) {
     reason ??= "the inferred command contains environment data or credential-like arguments";
+  }
+  if (!relaunchArgsAreSafe) {
+    reason ??= "the Portless arguments contain environment data or credential-like values";
   }
   const runnable = !reason;
   if (!runnable) relaunchArgs = [];
@@ -264,7 +268,10 @@ function parseInvocation(
     name,
     hostnames,
     cwd: canonicalCwd,
-    command: command.length > 0 ? redactLaunchCommand(command) : ["portless", ...args],
+    command:
+      command.length > 0 && relaunchArgsAreSafe
+        ? redactLaunchCommand(command)
+        : redactLaunchCommand(["portless", ...args]),
     relaunchArgs,
     runnable,
   };

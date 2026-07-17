@@ -83,6 +83,19 @@ describe("discoverPortlessApps", () => {
     expect(entry?.runnableReason).toContain("command wrapper");
   });
 
+  it("never persists credentials from Portless arguments", () => {
+    writePackage(path.join(root, "credentialed"), {
+      scripts: { dev: "portless run --token top-secret pnpm dev:app" },
+    });
+
+    const result = discoverPortlessApps(root, ["localhost"]);
+    expect(result.apps).toHaveLength(1);
+    expect(result.apps[0]?.app.runnable).toBe(false);
+    expect(result.apps[0]?.app.relaunchArgs).toEqual([]);
+    expect(result.apps[0]?.app.command).toContain("<redacted>");
+    expect(JSON.stringify(result)).not.toContain("top-secret");
+  });
+
   it("prefers the dev script and ignores reserved Portless commands", () => {
     writePackage(path.join(root, "variants"), {
       name: "rimowa-price-tracker",
