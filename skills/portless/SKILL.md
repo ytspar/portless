@@ -33,6 +33,9 @@ npm install -D portless
 
 When installed per-project, invoke via package.json scripts or `npx portless` (since the package is local, npx will not download anything).
 
+Consumers that depend on this fork can verify its machine-readable identity with `portless --provenance`, which prints `github.com/ytspar/portless@<version>`.
+Use `portless inspect <name>` when automation needs JSON route status and the registered app cwd; the shared proxy listener does not identify an app owner.
+
 ## Quick Start
 
 ```bash
@@ -327,8 +330,10 @@ The chosen service configuration is written into launchd, systemd, or Task Sched
 | `portless --help` / `-h`                          | Show help                                                      |
 | `portless run --help`                             | Show help for a subcommand (also: alias, hosts, clean)         |
 | `portless --version` / `-v`                       | Show version                                                   |
+| `portless --provenance`                           | Show the fork identity and version                             |
+| `portless inspect <name>`                         | Show active route ownership as JSON                            |
 
-**Reserved names:** `run`, `get`, `alias`, `hosts`, `list`, `doctor`, `trust`, `clean`, `prune`, `proxy`, and `service` are subcommands and cannot be used as app names directly. Use `portless run <cmd>` to infer the name, or `portless --name <name> <cmd>` to force any name including reserved ones.
+**Reserved names:** `run`, `get`, `inspect`, `alias`, `hosts`, `list`, `doctor`, `trust`, `clean`, `prune`, `proxy`, and `service` are subcommands and cannot be used as app names directly. Use `portless run <cmd>` to infer the name, or `portless --name <name> <cmd>` to force any name including reserved ones.
 
 ## portless.json
 
@@ -476,7 +481,7 @@ Requires the ngrok CLI to be installed (https://ngrok.com/download) and on PATH.
 
 ### Requirements
 
-- Node.js 24+
+- Node.js 22+
 - macOS, Linux, or Windows
 - `openssl` (for `--https` cert generation; ships with macOS and most Linux distributions; on Windows, install via `winget install -e --id ShiningLight.OpenSSL.Dev` or use the copy bundled with Git for Windows)
 - `tailscale` CLI (optional, for `--tailscale` and `--funnel`)

@@ -28,7 +28,9 @@ describe("AppStore", () => {
     const second = store.upsert(input);
     expect(first.id).toBe(second.id);
     expect(store.load()).toHaveLength(1);
-    expect(fs.statSync(store.filePath).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") {
+      expect(fs.statSync(store.filePath).mode & 0o777).toBe(0o600);
+    }
     expect(first.id).toBe(appIdFor(dir, "web.localhost"));
   });
 

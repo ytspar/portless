@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 declare const __VERSION__: string;
+declare const __PROVENANCE__: string;
 
 import colors from "./colors.js";
 import { randomBytes } from "node:crypto";
@@ -1784,7 +1785,7 @@ ${colors.bold("Install:")}
   ${colors.cyan("npm install -D portless")}          Project dev dependency
 
 ${colors.bold("Requirements:")}
-  Node.js 24+
+  Node.js 22+
 
 ${colors.bold("Usage:")}
   ${colors.cyan("portless")}                         Run dev script through proxy
@@ -1796,12 +1797,14 @@ ${colors.bold("Usage:")}
   ${colors.cyan("portless proxy stop")}              Stop the proxy
   ${colors.cyan("portless service install")}         Start proxy automatically when the OS starts
   ${colors.cyan("portless get <name>")}              Print URL for a service (for cross-service refs)
+  ${colors.cyan("portless inspect <name>")}          Print active route ownership as JSON
   ${colors.cyan("portless alias <name> <port>")}     Register a static route (e.g. for Docker)
   ${colors.cyan("portless alias --remove <name>")}   Remove a static route
   ${colors.cyan("portless list")}                    Show active routes
   ${colors.cyan("portless apps discover")}           Find and remember existing Portless apps
   ${colors.cyan("https://localhost")}                Open active and inactive app dashboard
   ${colors.cyan("portless doctor")}                  Check local portless health
+  ${colors.cyan("portless --provenance")}            Print the fork identity and version for tooling
   ${colors.cyan("portless trust")}                   Add local CA to system trust store
   ${colors.cyan("portless clean")}                   Remove portless state, trust entry, and hosts block
   ${colors.cyan("portless prune")}                   Kill orphaned dev servers from crashed sessions
@@ -1952,7 +1955,7 @@ ${colors.bold("Skip portless:")}
   PORTLESS=0 pnpm dev           # Runs command directly without proxy
 
 ${colors.bold("Reserved names:")}
-  run, get, alias, hosts, list, doctor, trust, clean, prune, proxy, service are subcommands and
+  run, get, inspect, alias, hosts, list, doctor, trust, clean, prune, proxy, service are subcommands and
   cannot be used as app names directly. Use "portless run" to infer the name,
   or "portless --name <name>" to force any name including reserved ones.
 `);
@@ -1961,6 +1964,11 @@ ${colors.bold("Reserved names:")}
 
 function printVersion(): void {
   console.log(__VERSION__);
+  process.exit(0);
+}
+
+function printProvenance(): void {
+  console.log(`${__PROVENANCE__}@${__VERSION__}`);
   process.exit(0);
 }
 
@@ -2389,6 +2397,61 @@ ${colors.bold("Examples:")}
   process.stdout.write(url + "\n");
 }
 
+async function handleInspect(args: string[]): Promise<void> {
+  if (args[1] === "--help" || args[1] === "-h") {
+    console.log(`
+${colors.bold("portless inspect")} - Print active route ownership as JSON.
+
+${colors.bold("Usage:")}
+  ${colors.cyan("portless inspect <name> [--no-worktree]")}
+
+The output contains the resolved hostname, active status, and the registered
+application cwd when the route belongs to a Portless-launched app.
+`);
+    process.exit(0);
+  }
+
+  let skipWorktree = false;
+  const positional: string[] = [];
+  for (const token of args.slice(1)) {
+    if (token === "--no-worktree") skipWorktree = true;
+    else if (token.startsWith("-")) {
+      console.error(colors.red(`Error: Unknown flag "${token}".`));
+      process.exit(1);
+    } else positional.push(token);
+  }
+  if (positional.length !== 1) {
+    console.error(colors.red("Error: Exactly one service name is required."));
+    process.exit(1);
+  }
+
+  const worktree = skipWorktree ? null : detectWorktreePrefix();
+  const effectiveName = worktree ? `${worktree.prefix}.${positional[0]}` : positional[0]!;
+  const { dir, port, tls, tlds } = await discoverState();
+  const hostname = buildHostnames(effectiveName, tlds)[0]!;
+  const route = new RouteStore(dir)
+    .loadRoutes()
+    .find((candidate) => candidate.hostname === hostname);
+  const app = route?.appId
+    ? new AppStore(dir).load().find((candidate) => candidate.id === route.appId)
+    : undefined;
+  const output = {
+    service: positional[0],
+    hostname,
+    url: formatUrl(hostname, port, tls),
+    active: Boolean(route),
+    route: route
+      ? {
+          port: route.port,
+          pid: route.pid,
+          appId: route.appId ?? null,
+          cwd: app?.cwd ?? null,
+        }
+      : null,
+  };
+  process.stdout.write(`${JSON.stringify(output)}\n`);
+}
+
 async function handleAlias(args: string[]): Promise<void> {
   if (args[1] === "--help" || args[1] === "-h") {
     console.log(`
@@ -2711,10 +2774,10 @@ ${colors.bold("Options:")}
   console.log("");
 
   const nodeMajor = parseInt(process.versions.node.split(".")[0], 10);
-  if (nodeMajor >= 24) {
+  if (nodeMajor >= 22) {
     add("ok", `Node.js ${process.versions.node} satisfies portless requirements.`);
   } else {
-    add("fail", `Node.js ${process.versions.node} is unsupported.`, "Install Node.js 24 or newer.");
+    add("fail", `Node.js ${process.versions.node} is unsupported.`, "Install Node.js 22 or newer.");
   }
 
   if (stateExists) {
@@ -4518,6 +4581,10 @@ async function main() {
       printVersion();
       return;
     }
+    if (args[0] === "--provenance") {
+      printProvenance();
+      return;
+    }
     if (args[0] === "trust") {
       await handleTrust();
       return;
@@ -4544,6 +4611,10 @@ async function main() {
     }
     if (args[0] === "get") {
       await handleGet(args);
+      return;
+    }
+    if (args[0] === "inspect") {
+      await handleInspect(args);
       return;
     }
     if (args[0] === "alias") {

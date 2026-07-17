@@ -11,5 +11,6 @@ export default defineConfig({
   shims: true,
   define: {
     __VERSION__: JSON.stringify(pkg.version),
+    __PROVENANCE__: JSON.stringify(pkg.portlessProvenance),
   },
 });

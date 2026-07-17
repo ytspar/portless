@@ -1,6 +1,7 @@
 {
   "name": "portless",
   "version": "0.15.3",
+  "portlessProvenance": "github.com/ytspar/portless",
   "description": "Replace port numbers with stable, named .localhost URLs. For humans and agents.",
   "type": "module",
   "main": "./dist/index.js",
@@ -18,7 +19,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=24"
+    "node": ">=22"
   },
   "os": [
     "darwin",

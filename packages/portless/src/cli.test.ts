@@ -45,7 +45,10 @@ function run(args: string[], options?: { env?: Record<string, string | undefined
     encoding: "utf-8",
     timeout: 10_000,
     env,
-    cwd: options?.cwd,
+    // Keep tests independent of the contributor's checkout shape. In a linked
+    // worktree, inheriting Vitest's cwd correctly adds a branch prefix, but most
+    // CLI fixtures below are testing unrelated behavior and expect stable names.
+    cwd: options?.cwd ?? os.tmpdir(),
   });
   return {
     status: result.status,
@@ -210,6 +213,14 @@ describe("CLI", () => {
       const { status, stdout } = run(["-v"]);
       expect(status).toBe(0);
       expect(stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
+    });
+  });
+
+  describe("--provenance", () => {
+    it("prints a stable fork identity and version", () => {
+      const { status, stdout } = run(["--provenance"]);
+      expect(status).toBe(0);
+      expect(stdout.trim()).toMatch(/^github\.com\/ytspar\/portless@\d+\.\d+\.\d+/);
     });
   });
 
@@ -1438,6 +1449,76 @@ describe("CLI", () => {
       const { status, stderr } = run(["get", "my@app"]);
       expect(status).toBe(1);
       expect(stderr).toContain("Invalid hostname");
+    });
+  });
+
+  describe("inspect subcommand", () => {
+    it("prints active route ownership from the route and app catalogs", () => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "portless-cli-inspect-test-"));
+      const appId = "a".repeat(24);
+      const projectDir = path.join(stateDir, "project");
+      try {
+        fs.writeFileSync(
+          path.join(stateDir, "apps.json"),
+          JSON.stringify({
+            version: 1,
+            apps: [
+              {
+                id: appId,
+                name: "backend",
+                hostnames: ["backend.localhost"],
+                cwd: projectDir,
+                command: ["pnpm", "dev"],
+                relaunchArgs: ["backend", "pnpm", "dev"],
+                runnable: true,
+                createdAt: "2026-01-01T00:00:00.000Z",
+                lastRunAt: "2026-01-01T00:00:00.000Z",
+              },
+            ],
+          })
+        );
+        fs.writeFileSync(
+          path.join(stateDir, "routes.json"),
+          JSON.stringify([{ hostname: "backend.localhost", port: 4321, pid: 0, appId }])
+        );
+
+        const { status, stdout } = run(["inspect", "--no-worktree", "backend"], {
+          env: { PORTLESS_STATE_DIR: stateDir },
+        });
+        expect(status).toBe(0);
+        expect(JSON.parse(stdout)).toMatchObject({
+          service: "backend",
+          hostname: "backend.localhost",
+          active: true,
+          route: { port: 4321, pid: 0, appId, cwd: projectDir },
+        });
+      } finally {
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("prints inactive route provenance as JSON", () => {
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "portless-cli-inspect-test-"));
+      try {
+        const { status, stdout } = run(["inspect", "--no-worktree", "backend"], {
+          env: { PORTLESS_STATE_DIR: stateDir },
+        });
+        expect(status).toBe(0);
+        expect(JSON.parse(stdout)).toMatchObject({
+          service: "backend",
+          hostname: "backend.localhost",
+          active: false,
+          route: null,
+        });
+      } finally {
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("rejects unknown flags", () => {
+      const { status, stderr } = run(["inspect", "--shell", "backend"]);
+      expect(status).toBe(1);
+      expect(stderr).toContain("Unknown flag");
     });
   });
 
