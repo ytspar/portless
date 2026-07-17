@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 declare const __VERSION__: string;
+declare const __PROVENANCE__: string;
 
 import colors from "./colors.js";
 import { randomBytes } from "node:crypto";
@@ -1784,7 +1785,7 @@ ${colors.bold("Install:")}
   ${colors.cyan("npm install -D portless")}          Project dev dependency
 
 ${colors.bold("Requirements:")}
-  Node.js 24+
+  Node.js 22+
 
 ${colors.bold("Usage:")}
   ${colors.cyan("portless")}                         Run dev script through proxy
@@ -1802,6 +1803,7 @@ ${colors.bold("Usage:")}
   ${colors.cyan("portless apps discover")}           Find and remember existing Portless apps
   ${colors.cyan("https://localhost")}                Open active and inactive app dashboard
   ${colors.cyan("portless doctor")}                  Check local portless health
+  ${colors.cyan("portless --provenance")}            Print the fork identity and version for tooling
   ${colors.cyan("portless trust")}                   Add local CA to system trust store
   ${colors.cyan("portless clean")}                   Remove portless state, trust entry, and hosts block
   ${colors.cyan("portless prune")}                   Kill orphaned dev servers from crashed sessions
@@ -1961,6 +1963,11 @@ ${colors.bold("Reserved names:")}
 
 function printVersion(): void {
   console.log(__VERSION__);
+  process.exit(0);
+}
+
+function printProvenance(): void {
+  console.log(`${__PROVENANCE__}@${__VERSION__}`);
   process.exit(0);
 }
 
@@ -2711,10 +2718,10 @@ ${colors.bold("Options:")}
   console.log("");
 
   const nodeMajor = parseInt(process.versions.node.split(".")[0], 10);
-  if (nodeMajor >= 24) {
+  if (nodeMajor >= 22) {
     add("ok", `Node.js ${process.versions.node} satisfies portless requirements.`);
   } else {
-    add("fail", `Node.js ${process.versions.node} is unsupported.`, "Install Node.js 24 or newer.");
+    add("fail", `Node.js ${process.versions.node} is unsupported.`, "Install Node.js 22 or newer.");
   }
 
   if (stateExists) {
@@ -4516,6 +4523,10 @@ async function main() {
     }
     if (args[0] === "--version" || args[0] === "-v") {
       printVersion();
+      return;
+    }
+    if (args[0] === "--provenance") {
+      printProvenance();
       return;
     }
     if (args[0] === "trust") {

@@ -23,6 +23,13 @@ npm install -D portless
 
 > portless is pre-1.0. When installed per-project, different contributors may run different versions. The state directory format may change between releases, which can require re-running `portless trust`.
 
+Automation can verify this fork without inspecting installation paths:
+
+```bash
+portless --provenance
+# github.com/ytspar/portless@0.15.3
+```
+
 ## Run your app
 
 ```bash
@@ -526,7 +533,7 @@ Portless detects this misconfiguration and responds with `508 Loop Detected` alo
 
 This repo is a pnpm workspace monorepo using [Turborepo](https://turbo.build). The publishable package lives in `packages/portless/`.
 
-Use Node.js 24+ and pnpm 11 for repository development. The `.node-version` file pins the Node major for version managers.
+Use Node.js 22+ and pnpm 11 for repository development. The `.node-version` file pins Node 24 as the default while CI verifies both supported majors.
 
 ```bash
 pnpm install          # Install all dependencies
@@ -540,7 +547,7 @@ pnpm format           # Format all files with Prettier
 
 ## Requirements
 
-- Node.js 24+
+- Node.js 22+
 - macOS, Linux, or Windows
 - Tailscale CLI (optional, for `--tailscale` and `--funnel`)
 - ngrok CLI (optional, for `--ngrok`)

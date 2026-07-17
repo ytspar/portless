@@ -45,7 +45,10 @@ function run(args: string[], options?: { env?: Record<string, string | undefined
     encoding: "utf-8",
     timeout: 10_000,
     env,
-    cwd: options?.cwd,
+    // Keep tests independent of the contributor's checkout shape. In a linked
+    // worktree, inheriting Vitest's cwd correctly adds a branch prefix, but most
+    // CLI fixtures below are testing unrelated behavior and expect stable names.
+    cwd: options?.cwd ?? os.tmpdir(),
   });
   return {
     status: result.status,
@@ -210,6 +213,14 @@ describe("CLI", () => {
       const { status, stdout } = run(["-v"]);
       expect(status).toBe(0);
       expect(stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
+    });
+  });
+
+  describe("--provenance", () => {
+    it("prints a stable fork identity and version", () => {
+      const { status, stdout } = run(["--provenance"]);
+      expect(status).toBe(0);
+      expect(stdout.trim()).toMatch(/^github\.com\/ytspar\/portless@\d+\.\d+\.\d+/);
     });
   });
 
