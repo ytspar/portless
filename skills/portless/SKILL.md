@@ -290,6 +290,8 @@ The chosen service configuration is written into launchd, systemd, or Task Sched
 | `portless get <name>`                             | Print URL for a service (for cross-service wiring)             |
 | `portless get <name> --no-worktree`               | Print URL without worktree prefix                              |
 | `portless list`                                   | Show active routes                                             |
+| `portless apps discover [root]`                   | Preview existing Portless apps without starting them           |
+| `portless apps discover [root] --apply`           | Add discovered apps to shared dashboard history                |
 | `https://localhost`                               | Open active and inactive app dashboard                         |
 | `portless doctor`                                 | Check proxy, routes, DNS, CA trust, and LAN prerequisites      |
 | `portless trust`                                  | Add local CA to system trust store (for HTTPS)                 |

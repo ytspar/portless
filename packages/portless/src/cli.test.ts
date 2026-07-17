@@ -222,6 +222,50 @@ describe("CLI", () => {
     });
   });
 
+  describe("apps discover", () => {
+    it("previews apps without changing the catalog", () => {
+      const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "portless-discover-project-"));
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "portless-discover-state-"));
+      try {
+        fs.writeFileSync(
+          path.join(projectDir, "package.json"),
+          JSON.stringify({ scripts: { dev: "portless sample pnpm dev:app", "dev:app": "vite" } })
+        );
+        const { status, stdout } = run(["apps", "discover", projectDir], {
+          env: { PORTLESS_STATE_DIR: stateDir },
+        });
+        expect(status).toBe(0);
+        expect(stdout).toContain("sample.localhost");
+        expect(stdout).toContain("Run again with --apply");
+        expect(fs.existsSync(path.join(stateDir, "apps.json"))).toBe(false);
+      } finally {
+        fs.rmSync(projectDir, { recursive: true, force: true });
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+
+    it("imports wrapper-dependent apps as non-runnable", () => {
+      const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "portless-discover-project-"));
+      const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "portless-discover-state-"));
+      try {
+        fs.writeFileSync(
+          path.join(projectDir, "package.json"),
+          JSON.stringify({ scripts: { dev: "secret-wrapper portless sample pnpm dev:app" } })
+        );
+        const { status, stdout } = run(["apps", "discover", projectDir, "--apply"], {
+          env: { PORTLESS_STATE_DIR: stateDir },
+        });
+        expect(status).toBe(0);
+        expect(stdout).toContain("1 created");
+        const catalog = JSON.parse(fs.readFileSync(path.join(stateDir, "apps.json"), "utf8"));
+        expect(catalog.apps).toMatchObject([{ name: "sample", runnable: false, relaunchArgs: [] }]);
+      } finally {
+        fs.rmSync(projectDir, { recursive: true, force: true });
+        fs.rmSync(stateDir, { recursive: true, force: true });
+      }
+    });
+  });
+
   describe("doctor", () => {
     it("prints help with --help", () => {
       const { status, stdout } = run(["doctor", "--help"]);

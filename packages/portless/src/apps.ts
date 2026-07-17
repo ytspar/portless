@@ -21,6 +21,9 @@ export interface AppRecord {
   lastExitCode?: number;
 }
 
+export type AppRecordInput = Omit<AppRecord, "id" | "createdAt" | "lastRunAt">;
+export type ImportStatus = "created" | "updated" | "unchanged";
+
 interface AppsFile {
   version: typeof APPS_VERSION;
   apps: AppRecord[];
@@ -130,7 +133,7 @@ export class AppStore {
     return this.load().find((app) => app.id === id);
   }
 
-  upsert(input: Omit<AppRecord, "id" | "createdAt" | "lastRunAt">): AppRecord {
+  upsert(input: AppRecordInput): AppRecord {
     return this.withLock(() => {
       const now = new Date().toISOString();
       const id = appIdFor(input.cwd, input.hostnames[0] ?? input.name);
@@ -144,6 +147,41 @@ export class AppStore {
       };
       this.save([...apps.filter((app) => app.id !== id), record]);
       return record;
+    });
+  }
+
+  importDiscovered(input: AppRecordInput): { record: AppRecord; status: ImportStatus } {
+    return this.withLock(() => {
+      const now = new Date().toISOString();
+      const id = appIdFor(input.cwd, input.hostnames[0] ?? input.name);
+      const apps = this.load();
+      const existing = apps.find((app) => app.id === id);
+      const effective = existing?.runnable && !input.runnable ? existing : input;
+      const record: AppRecord = {
+        ...effective,
+        id,
+        createdAt: existing?.createdAt ?? now,
+        lastRunAt: existing?.lastRunAt ?? now,
+        ...(existing?.lastExitCode === undefined ? {} : { lastExitCode: existing.lastExitCode }),
+      };
+      const comparable = (app: AppRecord) => ({
+        name: app.name,
+        hostnames: app.hostnames,
+        cwd: app.cwd,
+        command: app.command,
+        relaunchArgs: app.relaunchArgs,
+        launchGroup: app.launchGroup,
+        runnable: app.runnable,
+      });
+      const status: ImportStatus = !existing
+        ? "created"
+        : JSON.stringify(comparable(existing)) === JSON.stringify(comparable(record))
+          ? "unchanged"
+          : "updated";
+      if (status !== "unchanged") {
+        this.save([...apps.filter((app) => app.id !== id), record]);
+      }
+      return { record: existing && status === "unchanged" ? existing : record, status };
     });
   }
 
