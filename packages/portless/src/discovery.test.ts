@@ -130,7 +130,7 @@ describe("discoverPortlessApps", () => {
     const result = discoverPortlessApps(root, ["localhost"]);
     expect(result.apps).toEqual([]);
     expect(result.warnings).toEqual([
-      expect.stringMatching(/Could not parse .*malformed\/package\.json$/),
+      expect.stringMatching(/Could not parse .*malformed[\\/]package\.json$/),
     ]);
   });
 });
