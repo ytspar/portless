@@ -466,7 +466,7 @@ function sudoStop(port: number): boolean {
   return result.status === 0;
 }
 
-function runCleanWithSudo(reason: string): boolean {
+function runCleanWithSudo(reason: string, extraArgs: string[] = []): boolean {
   console.log(colors.yellow(`${reason} Requesting sudo...`));
   const home = process.env.HOME;
   const result = spawnSync(
@@ -478,6 +478,7 @@ function runCleanWithSudo(reason: string): boolean {
       process.execPath,
       getEntryScript(),
       "clean",
+      ...extraArgs,
     ],
     {
       stdio: "inherit",
@@ -2024,20 +2025,29 @@ Only allowlisted filenames under each state directory are deleted. Custom
 certificate paths from --cert and --key are never removed. If trust removal
 fails, the CA certificate and key are retained so clean can safely retry.
 
+Your local app history (apps.json, shown on the dashboard) is preserved by
+default so a routine clean never wipes the app registry. Pass --include-history
+for a full uninstall that also removes it.
+
 macOS/Linux may prompt for sudo when the proxy, trust store, or ${HOSTS_DISPLAY}
 require elevated privileges. On Windows, run as Administrator if needed.
 
 ${colors.bold("Usage:")}
   ${colors.cyan("portless clean")}
+  ${colors.cyan("portless clean --include-history")}   Also delete saved app history
 
 ${colors.bold("Options:")}
+  --include-history      Also delete apps.json (the saved app history)
   --help, -h             Show this help
 `);
     process.exit(0);
   }
 
-  if (args.length > 1) {
-    console.error(colors.red(`Error: Unknown argument "${args[1]}".`));
+  const cleanFlags = args.slice(1);
+  const includeHistory = cleanFlags.includes("--include-history");
+  const unknownFlags = cleanFlags.filter((flag) => flag !== "--include-history");
+  if (unknownFlags.length > 0) {
+    console.error(colors.red(`Error: Unknown argument "${unknownFlags[0]}".`));
     console.error(colors.cyan("  portless clean --help"));
     process.exit(1);
   }
@@ -2107,9 +2117,15 @@ ${colors.bold("Options:")}
   for (const stateDir of stateDirs) {
     removePortlessStateFiles(stateDir, {
       preserveCAIdentity: failedCAStateDirs.has(stateDir),
+      preserveHistory: !includeHistory,
     });
   }
   console.log(colors.green("Removed portless state files from known state directories."));
+  if (!includeHistory) {
+    console.log(
+      colors.gray("Kept saved app history (apps.json). Use --include-history to remove it.")
+    );
+  }
   if (failedCAStateDirs.size > 0) {
     console.warn(
       colors.yellow("Retained CA identity files so trust removal can be retried safely.")
@@ -2119,7 +2135,10 @@ ${colors.bold("Options:")}
   if (cleanHostsFile()) {
     console.log(colors.green(`Removed portless entries from ${HOSTS_DISPLAY}.`));
   } else if (!isWindows && process.getuid?.() !== 0) {
-    if (!runCleanWithSudo(`Updating ${HOSTS_DISPLAY} requires elevated privileges.`)) {
+    const sudoCleanArgs = includeHistory ? ["--include-history"] : [];
+    if (
+      !runCleanWithSudo(`Updating ${HOSTS_DISPLAY} requires elevated privileges.`, sudoCleanArgs)
+    ) {
       console.error(colors.red(`Failed to update ${HOSTS_DISPLAY}. Run: sudo portless clean`));
       process.exit(1);
     }
