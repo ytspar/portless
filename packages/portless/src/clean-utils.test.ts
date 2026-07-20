@@ -65,6 +65,26 @@ describe("removePortlessStateFiles", () => {
     expect(() => removePortlessStateFiles(tmpDir)).not.toThrow();
   });
 
+  it("preserves app history (apps.json) by default while removing other state", () => {
+    fs.writeFileSync(path.join(tmpDir, "apps.json"), '{"version":1,"apps":[]}');
+    fs.writeFileSync(path.join(tmpDir, "routes.json"), "[]");
+
+    removePortlessStateFiles(tmpDir);
+
+    expect(fs.existsSync(path.join(tmpDir, "apps.json"))).toBe(true);
+    expect(fs.existsSync(path.join(tmpDir, "routes.json"))).toBe(false);
+  });
+
+  it("removes app history when preserveHistory is false (full uninstall)", () => {
+    fs.writeFileSync(path.join(tmpDir, "apps.json"), '{"version":1,"apps":[]}');
+    fs.writeFileSync(path.join(tmpDir, "routes.json"), "[]");
+
+    removePortlessStateFiles(tmpDir, { preserveHistory: false });
+
+    expect(fs.existsSync(path.join(tmpDir, "apps.json"))).toBe(false);
+    expect(fs.existsSync(path.join(tmpDir, "routes.json"))).toBe(false);
+  });
+
   it("retains the CA identity when trust removal must be retried", () => {
     fs.writeFileSync(path.join(tmpDir, "routes.json"), "[]");
     fs.writeFileSync(path.join(tmpDir, "ca.pem"), "certificate");
