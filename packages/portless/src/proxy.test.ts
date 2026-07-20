@@ -140,14 +140,54 @@ describe("createProxyServer", () => {
       await listen(server);
 
       const dashboard = await request(server, { host: "localhost" });
-      expect(dashboard.body).toContain("Inactive apps");
-      expect(dashboard.body).toContain("old-app.localhost");
+      expect(dashboard.body).toContain('<details class="app-group"');
+      expect(dashboard.body).toContain("old-app");
       expect(dashboard.body).toContain('data-action="run"');
       expect(dashboard.body).toContain('data-action="delete"');
       expect(dashboard.headers["content-security-policy"]).toContain("nonce-test-token");
 
       const missing = await request(server, { host: "missing.localhost" });
       expect(missing.body).not.toContain('data-action="delete"');
+    });
+
+    it("groups apps by server type across worktree branches on the dashboard host", async () => {
+      const makeApp = (branch: string) => ({
+        id: branch.padEnd(24, "x"),
+        name: `${branch}.design-system.el-lander`,
+        hostnames: [`${branch}.design-system.el-lander.localhost`],
+        cwd: `/tmp/${branch}`,
+        command: ["pnpm", "dev"],
+        relaunchArgs: [],
+        runnable: true,
+        createdAt: new Date(0).toISOString(),
+        lastRunAt: new Date(0).toISOString(),
+      });
+      const running = makeApp("fe-1072");
+      const server = trackServer(
+        createProxyServer({
+          getRoutes: () => [
+            {
+              hostname: "fe-1072.design-system.el-lander.localhost",
+              port: 4100,
+              appId: running.id,
+            },
+          ],
+          getApps: () => [running, makeApp("fe-1073")],
+          isLauncherOnline: () => true,
+          dashboardToken: "test-token",
+          proxyPort: TEST_PROXY_PORT,
+        })
+      );
+      await listen(server);
+
+      const dashboard = await request(server, { host: "localhost" });
+      // A single group, keyed by the shared server, holds both branches...
+      expect(dashboard.body.match(/<details class="app-group"/g)).toHaveLength(1);
+      expect(dashboard.body).toContain("design-system.el-lander");
+      // ...labelled by branch, not the full hostname, and auto-expanded (one is running).
+      expect(dashboard.body).toContain(">fe-1072<");
+      expect(dashboard.body).toContain(">fe-1073<");
+      expect(dashboard.body).toContain('<details class="app-group" open>');
     });
 
     it("rejects dashboard actions without same-origin CSRF proof", async () => {

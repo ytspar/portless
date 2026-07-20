@@ -81,45 +81,127 @@ function isLoopback(address: string | undefined): boolean {
   return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
 }
 
+/**
+ * Split a route hostname into a server-type group key and a worktree branch
+ * label. Hostnames are composed as `<branch>.<server>.<tld>` by
+ * {@link applyWorktreePrefix}, so stripping the longest matching TLD suffix and
+ * peeling off the first label yields the branch, and the remainder is the
+ * server shared across worktrees (e.g. `design-system.el-lander`). A hostname
+ * with no worktree prefix (default checkout) has no leading label to peel, so
+ * the whole stem is the server and the branch is reported as null.
+ */
+function splitHostname(
+  hostname: string,
+  tldSuffixes: string[]
+): { serverKey: string; branch: string | null } {
+  const lower = hostname.toLowerCase();
+  const suffix = tldSuffixes
+    .filter((value) => lower.endsWith(value))
+    .sort((a, b) => b.length - a.length)[0];
+  const stem = suffix ? hostname.slice(0, -suffix.length) : hostname;
+  const dot = stem.indexOf(".");
+  if (dot === -1) return { serverKey: stem, branch: null };
+  return { branch: stem.slice(0, dot), serverKey: stem.slice(dot + 1) };
+}
+
+interface DashboardRow {
+  serverKey: string;
+  active: boolean;
+  ts: string;
+  html: string;
+}
+
 function renderDashboardApps(
   apps: AppRecord[],
   routes: { hostname: string; port: number; appId?: string }[],
   proxyPort: number,
   tls: boolean,
   launcherOnline: boolean,
-  csrfToken: string
+  csrfToken: string,
+  tldSuffixes: string[]
 ): string {
-  const activeAppIds = new Set(routes.map((route) => route.appId).filter(Boolean));
-  const managedActive = apps.filter((app) => activeAppIds.has(app.id));
-  const inactive = apps.filter((app) => !activeAppIds.has(app.id));
-  const unmanagedRoutes = routes.filter((route) => !route.appId);
-  const activeRows = [
-    ...managedActive.map((app) => {
-      const route = routes.find((candidate) => candidate.appId === app.id)!;
-      const group = app.launchGroup && app.launchGroup.length > 1 ? app.launchGroup.join(", ") : "";
-      return `<li class="app-row"><div class="app-main"><a class="app-name" href="${escapeHtml(formatUrl(route.hostname, proxyPort, tls))}">${escapeHtml(route.hostname)}</a><code class="app-command">${escapeHtml(app.command.join(" "))}</code>${group ? `<span class="app-path">Launch group: ${escapeHtml(group)}</span>` : ""}</div><div class="app-actions"><button class="button danger" data-action="stop-delete" data-app="${app.id}" data-group="${app.launchGroup?.length ?? 1}" ${launcherOnline ? "" : "disabled"}>Stop and delete</button></div></li>`;
-    }),
-    ...unmanagedRoutes.map(
-      (route) =>
-        `<li><a href="${escapeHtml(formatUrl(route.hostname, proxyPort, tls))}" class="card-link"><span class="name">${escapeHtml(route.hostname)}</span><span class="meta"><code class="port">127.0.0.1:${escapeHtml(String(route.port))}</code><span class="arrow">${ARROW_SVG}</span></span></a></li>`
-    ),
-  ];
-  const activeSection =
-    activeRows.length > 0
-      ? `<div class="section"><p class="label">Active apps</p><ul class="card">${activeRows.join("")}</ul></div>`
-      : '<p class="empty">No apps running.</p>';
-  const inactiveSection =
-    inactive.length > 0
-      ? `<div class="section"><p class="label">Inactive apps</p><ul class="card">${inactive
-          .sort((a, b) => b.lastRunAt.localeCompare(a.lastRunAt))
-          .map(
-            (app) =>
-              `<li class="app-row inactive"><div class="app-main"><span class="app-name">${escapeHtml(app.hostnames[0] ?? app.name)}</span><code class="app-command">${escapeHtml(app.command.join(" "))}</code><span class="app-path" title="${escapeHtml(app.cwd)}">${escapeHtml(app.cwd)}</span>${app.launchGroup && app.launchGroup.length > 1 ? `<span class="app-path">Runs group: ${escapeHtml(app.launchGroup.join(", "))}</span>` : ""}</div><div class="app-actions"><button class="button" data-action="run" data-app="${app.id}" data-group="${app.launchGroup?.length ?? 1}" ${launcherOnline && app.runnable ? "" : "disabled"} title="${app.runnable ? (launcherOnline ? "Run app" : "Launcher is offline") : "Relaunch from a terminal to confirm this command"}">Run</button><button class="button danger" data-action="delete" data-app="${app.id}" ${launcherOnline ? "" : "disabled"}>Delete</button></div></li>`
-          )
-          .join("")}</ul></div>`
-      : "";
   const script = `<script nonce="${csrfToken}">document.addEventListener("click",async(event)=>{const button=event.target.closest("button[data-action]");if(!button)return;const action=button.dataset.action;const app=button.dataset.app;const group=Number(button.dataset.group||1);if(action==="run"&&group>1&&!confirm("This app belongs to a launch group of "+group+" apps. Run the whole group?"))return;if((action==="delete"||action==="stop-delete")&&!confirm(action==="delete"?"Delete this app from Portless history? Project files will not be changed.":group>1?"This will stop the launch group of "+group+" apps, then delete this app from history. Continue?":"Stop this app and delete it from Portless history?"))return;const notice=document.querySelector(".notice");button.disabled=true;notice.classList.remove("error");notice.textContent=action==="run"?"Starting app…":"Updating app…";try{const response=await fetch("/_portless/apps/"+app+"/"+action,{method:"POST",headers:{"Content-Type":"application/json","X-Portless-CSRF":"${csrfToken}"},body:"{}"});const result=await response.json();if(!result.ok)throw new Error(result.message);notice.textContent=result.message;setTimeout(()=>location.reload(),700)}catch(error){notice.classList.add("error");notice.textContent=error.message;button.disabled=false}});</script>`;
-  return `${activeSection}${inactiveSection}<p class="notice" role="status" aria-live="polite"></p>${script}`;
+  const notice = `<p class="notice" role="status" aria-live="polite"></p>`;
+
+  const routeByAppId = new Map<string, { hostname: string; port: number }>();
+  for (const route of routes) if (route.appId) routeByAppId.set(route.appId, route);
+  const activeAppIds = new Set(routes.map((route) => route.appId).filter(Boolean));
+  const dot = `<span class="dot"></span>`;
+  const rows: DashboardRow[] = [];
+
+  for (const app of apps) {
+    const active = activeAppIds.has(app.id);
+    const route = active ? routeByAppId.get(app.id) : undefined;
+    const hostname = route ? route.hostname : (app.hostnames[0] ?? app.name);
+    const { serverKey, branch } = splitHostname(hostname, tldSuffixes);
+    const branchLabel = branch ?? "main";
+    const name = route
+      ? `<a class="app-name" href="${escapeHtml(formatUrl(route.hostname, proxyPort, tls))}">${dot}${escapeHtml(branchLabel)}</a>`
+      : `<span class="app-name">${escapeHtml(branchLabel)}</span>`;
+    const command = `<code class="app-command">${escapeHtml(app.command.join(" "))}</code>`;
+    const meta = active
+      ? app.launchGroup && app.launchGroup.length > 1
+        ? `<span class="app-path">Launch group: ${escapeHtml(app.launchGroup.join(", "))}</span>`
+        : ""
+      : `<span class="app-path" title="${escapeHtml(app.cwd)}">${escapeHtml(app.cwd)}</span>${app.launchGroup && app.launchGroup.length > 1 ? `<span class="app-path">Runs group: ${escapeHtml(app.launchGroup.join(", "))}</span>` : ""}`;
+    const actions = active
+      ? `<button class="button danger" data-action="stop-delete" data-app="${app.id}" data-group="${app.launchGroup?.length ?? 1}" ${launcherOnline ? "" : "disabled"}>Stop and delete</button>`
+      : `<button class="button" data-action="run" data-app="${app.id}" data-group="${app.launchGroup?.length ?? 1}" ${launcherOnline && app.runnable ? "" : "disabled"} title="${app.runnable ? (launcherOnline ? "Run app" : "Launcher is offline") : "Relaunch from a terminal to confirm this command"}">Run</button><button class="button danger" data-action="delete" data-app="${app.id}" ${launcherOnline ? "" : "disabled"}>Delete</button>`;
+    rows.push({
+      serverKey,
+      active,
+      ts: app.lastRunAt,
+      html: `<li class="app-row${active ? "" : " inactive"}"><div class="app-main">${name}${command}${meta}</div><div class="app-actions">${actions}</div></li>`,
+    });
+  }
+
+  for (const route of routes.filter((route) => !route.appId)) {
+    const { serverKey, branch } = splitHostname(route.hostname, tldSuffixes);
+    const branchLabel = branch ?? "main";
+    rows.push({
+      serverKey,
+      active: true,
+      ts: "￿",
+      html: `<li class="app-row"><div class="app-main"><a class="app-name" href="${escapeHtml(formatUrl(route.hostname, proxyPort, tls))}">${dot}${escapeHtml(branchLabel)}</a><code class="app-command">127.0.0.1:${escapeHtml(String(route.port))}</code></div></li>`,
+    });
+  }
+
+  if (rows.length === 0) {
+    return `<p class="empty">No apps running.</p>${notice}${script}`;
+  }
+
+  const groups = new Map<string, DashboardRow[]>();
+  for (const row of rows) {
+    const bucket = groups.get(row.serverKey);
+    if (bucket) bucket.push(row);
+    else groups.set(row.serverKey, [row]);
+  }
+
+  const blocks = [...groups.entries()].map(([serverKey, members]) => {
+    members.sort((a, b) => Number(b.active) - Number(a.active) || b.ts.localeCompare(a.ts));
+    const activeCount = members.filter((member) => member.active).length;
+    return { serverKey, members, activeCount, latest: members[0]?.ts ?? "" };
+  });
+  blocks.sort(
+    (a, b) =>
+      Number(b.activeCount > 0) - Number(a.activeCount > 0) ||
+      b.latest.localeCompare(a.latest) ||
+      a.serverKey.localeCompare(b.serverKey)
+  );
+
+  const groupsHtml = blocks
+    .map((block) => {
+      const count = block.members.length;
+      const idle = count - block.activeCount;
+      const summaryMeta =
+        block.activeCount > 0
+          ? `${dot}${block.activeCount} running${idle > 0 ? ` · ${idle} idle` : ""}`
+          : `${count} ${count === 1 ? "branch" : "branches"}`;
+      return `<details class="app-group"${block.activeCount > 0 ? " open" : ""}><summary><span class="group-name"><span class="chev">${ARROW_SVG}</span><span class="server">${escapeHtml(block.serverKey)}</span></span><span class="group-meta">${summaryMeta}</span></summary><ul class="rows">${block.members.map((member) => member.html).join("")}</ul></details>`;
+    })
+    .join("");
+
+  return `<div class="section">${groupsHtml}</div>${notice}${script}`;
 }
 
 /** Authority (hostname, plus port when non-default) of a route's tailscaleUrl, or undefined if unset or invalid. */
@@ -301,7 +383,8 @@ export function createProxyServer(options: ProxyServerOptions): ProxyServer {
             proxyPort,
             reqTls,
             isLauncherOnline(),
-            dashboardToken
+            dashboardToken,
+            tldSuffixes
           )
         : routes.length > 0
           ? `<div class="section"><p class="label">Active apps</p><ul class="card">${routes.map((r) => `<li><a href="${escapeHtml(formatUrl(r.hostname, proxyPort, reqTls))}" class="card-link"><span class="name">${escapeHtml(r.hostname)}</span><span class="meta"><code class="port">127.0.0.1:${escapeHtml(String(r.port))}</code><span class="arrow">${ARROW_SVG}</span></span></a></li>`).join("")}</ul></div>`
